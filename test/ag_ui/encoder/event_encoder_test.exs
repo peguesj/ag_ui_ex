@@ -82,7 +82,8 @@ defmodule AgUi.Encoder.EventEncoderTest do
   end
 
   describe "protocol serialization regression" do
-    alias AgUi.Core.Events.{MessagesSnapshot, StateSnapshot, StateDelta}
+    alias AgUi.Core.Events.{MessagesSnapshot, Raw, StateSnapshot, StateDelta}
+
     alias AgUi.Core.Types.{
       AssistantMessage,
       BinaryInputContent,
@@ -123,7 +124,9 @@ defmodule AgUi.Encoder.EventEncoderTest do
           %ToolMessage{id: "m2", tool_call_id: "tc1", content: "ok"},
           %UserMessage{
             id: "m3",
-            content: [%BinaryInputContent{mime_type: "image/png", url: "https://example.com/a.png"}]
+            content: [
+              %BinaryInputContent{mime_type: "image/png", url: "https://example.com/a.png"}
+            ]
           }
         ]
       }
@@ -197,8 +200,8 @@ defmodule AgUi.Encoder.EventEncoderTest do
 
       events = [
         {%StateSnapshot{snapshot: payload}, "snapshot", payload},
-        {%StateDelta{delta: [%{"op" => "add", "path" => "/x", "value" => payload}]},
-         "delta", [%{"op" => "add", "path" => "/x", "value" => payload}]},
+        {%StateDelta{delta: [%{"op" => "add", "path" => "/x", "value" => payload}]}, "delta",
+         [%{"op" => "add", "path" => "/x", "value" => payload}]},
         {%RunFinished{thread_id: "t1", run_id: "r1", result: payload}, "result", payload},
         {%Custom{name: "test", value: payload}, "value", payload}
       ]
@@ -207,6 +210,42 @@ defmodule AgUi.Encoder.EventEncoderTest do
         assert event |> EventEncoder.encode_json() |> Jason.decode!() |> Map.fetch!(field) ==
                  expected
       end
+    end
+
+    test "keeps required null payloads in JSON and SSE, without emitting optional nulls" do
+      for {event, field} <- [
+            {%Custom{name: "empty", value: nil}, "value"},
+            {%Raw{event: nil}, "event"},
+            {%StateSnapshot{snapshot: nil}, "snapshot"}
+          ] do
+        json = EventEncoder.encode_json(event)
+        assert %{^field => nil} = decoded = Jason.decode!(json)
+        refute Map.has_key?(decoded, "timestamp")
+        assert EventEncoder.encode(event) == "data: #{json}\n\n"
+      end
+    end
+
+    test "treats application metadata named __struct__ as a JSON key" do
+      data = [
+        %{"__struct__" => nil},
+        %{__struct__: "application-tag", snake_case: nil},
+        %{__struct__: :application_tag, mixed_KEY: false},
+        %{__struct__: Custom, snake_case: nil},
+        ~D[2026-12-10]
+      ]
+
+      event = %Custom{name: "app", value: data}
+
+      assert %{
+               "value" => [
+                 %{"__struct__" => nil},
+                 %{"__struct__" => "application-tag", "snake_case" => nil},
+                 %{"__struct__" => "application_tag", "mixed_KEY" => false},
+                 %{"__struct__" => "Elixir.AgUi.Core.Events.Custom", "snake_case" => nil},
+                 "2026-12-10"
+               ]
+             } =
+               event |> EventEncoder.encode_json() |> Jason.decode!()
     end
   end
 

@@ -3,7 +3,8 @@ defmodule AgUi.Encoder.EventEncoder do
   Encodes AG-UI events to SSE (Server-Sent Events) format.
 
   Events are serialized to JSON with camelCase keys and wrapped in the
-  SSE `data:` frame format. Nil values are excluded from the output.
+  SSE `data:` frame format. Optional nil fields are omitted; required
+  nullable fields and nulls inside application data are preserved.
 
   ## Example
 
@@ -25,7 +26,7 @@ defmodule AgUi.Encoder.EventEncoder do
   @doc """
   Encodes an event struct to an SSE data frame.
 
-  Converts struct keys to camelCase, drops nil values, and wraps
+  Converts struct keys to camelCase, omits unset optional fields, and wraps
   in `data: <json>\\n\\n` format.
   """
   @spec encode(struct()) :: String.t()
@@ -72,31 +73,47 @@ defmodule AgUi.Encoder.EventEncoder do
 
   # Only struct field names are protocol keys. Plain maps are application data.
   defp protocol_object(%{__struct__: module} = value) do
-    required_nullable_fields =
-      if module == AgUi.Core.Types.RunAgentInput, do: [:state, :forwarded_props], else: []
-
     value
     |> Map.from_struct()
-    |> Enum.reject(fn {key, field} -> is_nil(field) and key not in required_nullable_fields end)
+    |> Enum.reject(fn {key, field} -> is_nil(field) and not nullable?(module, key) end)
     |> Map.new(fn {key, field} -> {to_camel_case(key), wire_value(field)} end)
   end
 
-  defp wire_value(%{__struct__: module} = value) do
-    case Module.split(module) do
-      ["AgUi", "Core", namespace | _] when namespace in ["Types", "Events"] ->
-        protocol_object(value)
+  defp nullable?(AgUi.Core.Types.RunAgentInput, key), do: key in [:state, :forwarded_props]
+  defp nullable?(AgUi.Core.Events.Custom, :value), do: true
+  defp nullable?(AgUi.Core.Events.Raw, :event), do: true
+  defp nullable?(AgUi.Core.Events.StateSnapshot, :snapshot), do: true
+  defp nullable?(_, _), do: false
 
-      _ ->
-        value
+  defp wire_value(%{__struct__: module} = value) when is_atom(module) do
+    # A map may use :__struct__ as application metadata. Only treat it as a
+    # struct when its fields match the module's actual struct definition.
+    fields = if function_exported?(module, :__info__, 1), do: module.__info__(:struct)
+
+    if is_list(fields) and map_size(value) == length(fields) + 1 and
+         Enum.all?(fields, &Map.has_key?(value, &1.field)) do
+      case Atom.to_string(module) do
+        "Elixir.AgUi.Core.Types." <> _ -> protocol_object(value)
+        "Elixir.AgUi.Core.Events." <> _ -> protocol_object(value)
+        _ -> value
+      end
+    else
+      payload_map(value)
     end
   end
 
-  defp wire_value(value) when is_map(value) do
-    Map.new(value, fn {key, field} -> {key, wire_value(field)} end)
-  end
-
+  defp wire_value(value) when is_map(value), do: payload_map(value)
   defp wire_value(value) when is_list(value), do: Enum.map(value, &wire_value/1)
   defp wire_value(value), do: value
+
+  defp payload_map(value) do
+    value
+    |> Map.to_list()
+    |> Map.new(fn
+      {:__struct__, field} -> {"__struct__", wire_value(field)}
+      {key, field} -> {key, wire_value(field)}
+    end)
+  end
 
   defp to_camel_case(atom) when is_atom(atom) do
     atom
