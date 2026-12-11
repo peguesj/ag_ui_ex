@@ -30,27 +30,19 @@ defmodule AgUi.Encoder.EventEncoder do
   """
   @spec encode(struct()) :: String.t()
   def encode(%{__struct__: _} = event) do
-    json =
-      event
-      |> Map.from_struct()
-      |> Enum.reject(fn {_k, v} -> is_nil(v) end)
-      |> Enum.map(fn {k, v} -> {to_camel_case(k), v} end)
-      |> Map.new()
-      |> Jason.encode!()
-
-    "data: #{json}\n\n"
+    "data: #{encode_json(event)}\n\n"
   end
 
   @doc """
-  Encodes an event struct to a JSON string (without SSE framing).
+  Encodes an event or run-input struct to JSON without SSE framing.
+
+  Nested protocol structs use camelCase fields. Application-defined map keys
+  and explicit null values are retained.
   """
   @spec encode_json(struct()) :: String.t()
   def encode_json(%{__struct__: _} = event) do
     event
-    |> Map.from_struct()
-    |> Enum.reject(fn {_k, v} -> is_nil(v) end)
-    |> Enum.map(fn {k, v} -> {to_camel_case(k), v} end)
-    |> Map.new()
+    |> protocol_object()
     |> Jason.encode!()
   end
 
@@ -60,7 +52,7 @@ defmodule AgUi.Encoder.EventEncoder do
   @spec decode_json(String.t()) :: {:ok, map()} | {:error, term()}
   def decode_json(json) do
     case Jason.decode(json) do
-      {:ok, map} ->
+      {:ok, map} when is_map(map) ->
         snake =
           map
           |> Enum.map(fn {k, v} -> {to_snake_case(k), v} end)
@@ -68,12 +60,43 @@ defmodule AgUi.Encoder.EventEncoder do
 
         {:ok, snake}
 
+      {:ok, _} ->
+        {:error, :expected_json_object}
+
       {:error, reason} ->
         {:error, reason}
     end
   end
 
   # -- Private helpers --------------------------------------------------------
+
+  # Only struct field names are protocol keys. Plain maps are application data.
+  defp protocol_object(%{__struct__: module} = value) do
+    required_nullable_fields =
+      if module == AgUi.Core.Types.RunAgentInput, do: [:state, :forwarded_props], else: []
+
+    value
+    |> Map.from_struct()
+    |> Enum.reject(fn {key, field} -> is_nil(field) and key not in required_nullable_fields end)
+    |> Map.new(fn {key, field} -> {to_camel_case(key), wire_value(field)} end)
+  end
+
+  defp wire_value(%{__struct__: module} = value) do
+    case Module.split(module) do
+      ["AgUi", "Core", namespace | _] when namespace in ["Types", "Events"] ->
+        protocol_object(value)
+
+      _ ->
+        value
+    end
+  end
+
+  defp wire_value(value) when is_map(value) do
+    Map.new(value, fn {key, field} -> {key, wire_value(field)} end)
+  end
+
+  defp wire_value(value) when is_list(value), do: Enum.map(value, &wire_value/1)
+  defp wire_value(value), do: value
 
   defp to_camel_case(atom) when is_atom(atom) do
     atom
