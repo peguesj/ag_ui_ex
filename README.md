@@ -115,21 +115,19 @@ pipeline =
 
 ### HTTP client
 
-Subscribe before connecting so a fast response reaches the caller. With no `:run_input`, `connect/1` opens a GET request. The subscriber receives decoded maps with string keys.
+Use `connect_and_stream/3` when a callback must observe every event from a fast response. Subscribe first only when the caller also needs an independent copy as public mailbox messages. With no `:run_input`, the client opens a GET request. Events are decoded maps with string keys.
 
 ```elixir
 alias AgUi.Client.HttpAgent
 
 {:ok, client} = HttpAgent.start_link(url: "http://localhost:4000/ag-ui/events")
 :ok = HttpAgent.subscribe(client)
-:ok = HttpAgent.connect(client)
-
-result = HttpAgent.stream(client, fn event -> IO.inspect(event["type"]) end, 5_000)
+result = HttpAgent.connect_and_stream(client, fn event -> IO.inspect(event["type"]) end, 5_000)
 
 :ok = HttpAgent.disconnect(client)
 ```
 
-`stream/3` calls the callback with each decoded event. It returns `:ok` after `RUN_FINISHED` or `RUN_ERROR`, and `{:error, reason}` on timeout or transport failure. HTTPS verifies both the certificate chain and hostname against the operating system trust store. Redirects are not followed automatically. The client limits each SSE frame to 1 MiB by default and returns `{:error, :sse_frame_too_large}` when that bound is exceeded; pass `max_sse_frame_bytes: bytes` to choose a smaller positive limit.
+`connect_and_stream/3` registers the callback before opening the request. `stream/3` attaches a callback to an already active request. Both return `:ok` after `RUN_FINISHED` or `RUN_ERROR`, and `{:error, reason}` on timeout or transport failure. HTTPS verifies both the certificate chain and hostname against the operating system trust store. Redirects are not followed automatically. The client limits each SSE frame to 1 MiB by default and returns `{:error, :sse_frame_too_large}` when that bound is exceeded; pass `max_sse_frame_bytes: bytes` to choose a smaller positive limit.
 
 To POST a run, pass a `:run_input` when starting the client. All of the following fields are required:
 
