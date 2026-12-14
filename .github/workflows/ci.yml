@@ -12,7 +12,8 @@ permissions:
 jobs:
   test:
     name: Test (Elixir ${{ matrix.elixir }} / OTP ${{ matrix.otp }})
-    runs-on: ubuntu-latest
+    # Hex does not publish the OTP 25 compatibility build for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         include:
